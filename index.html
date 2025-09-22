@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Gestion des prêts — M112 & M108</title>
+  <style>
+    :root{font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;}
+    body{margin:0;background:#f6f7fb;color:#0f1724;padding:20px}
+    header{display:flex;flex-direction:column;gap:10px;}
+    h1{font-size:20px;margin:0}
+    .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:16px}
+    .card{background:white;border-radius:10px;padding:12px;box-shadow:0 6px 18px rgba(15,23,36,0.06)}
+    label{display:flex;align-items:center;gap:8px;cursor:pointer}
+    .id{font-weight:600}
+    .borrowed{color:#fff;background:#ef4444;padding:2px 8px;border-radius:999px;font-size:12px}
+    .controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    button{background:#0ea5a2;border:none;color:white;padding:8px 12px;border-radius:8px;cursor:pointer}
+    button.ghost{background:transparent;color:#0f1724;border:1px solid #e6eef0}
+    .blog{margin-top:16px}
+    .entry{padding:10px;border-bottom:1px dashed #e6eef0}
+    .small{font-size:12px;color:#6b7280}
+    .row{display:flex;gap:12px;align-items:center}
+    .topbar{display:flex;gap:8px;align-items:center}
+    .search{padding:8px;border-radius:8px;border:1px solid #e6eef0}
+    .stats{display:flex;gap:12px;align-items:center}
+    .export{margin-left:auto}
+    @media (max-width:800px){.grid{grid-template-columns:repeat(2,1fr)}}
+    .borrower-select{padding:6px;border-radius:6px;border:1px solid #ccc}
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Gestion des prêts — M112 (1–16) & M108 (1–16)</h1>
+      <div class="small">Sélectionnez l'emprunteur puis cochez les postes à emprunter / décocher pour rendre.</div>
+    </div>
+    <div class="controls">
+      <select id="borrowerSelect" class="borrower-select">
+        <option value="">— Choisir l'emprunteur —</option>
+        <option value="Julien">Julien</option>
+        <option value="Sabrina">Sabrina</option>
+        <option value="Arnaud">Arnaud</option>
+        <option value="autre">Autre...</option>
+      </select>
+      <input id="borrowerCustom" class="borrower-select" placeholder="Nom libre" style="display:none" />
+      <input id="filter" class="search" placeholder="Filtrer (ex: M112, emprunté, nom)" />
+      <button id="exportCsv">Exporter le blog (CSV)</button>
+      <button id="clearAll" class="ghost">Réinitialiser tout</button>
+    </div>
+  </header>
+
+  <section style="margin-top:18px">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <div class="small">Ordinateurs</div>
+        <div class="stats small">
+          <span id="countTotal">Total: 32</span>
+          <span id="countBorrowed">Empruntés: 0</span>
+        </div>
+      </div>
+
+      <div class="grid" id="computersGrid"></div>
+
+      <div style="margin-top:12px;display:flex;gap:8px;align-items:center">
+        <button id="selectAll">Tout cocher</button>
+        <button id="deselectAll" class="ghost">Tout décocher</button>
+        <button id="bulkReturn" class="ghost">Retour groupé</button>
+        <div style="margin-left:auto" class="small">Dernière sauvegarde: <span id="lastSaved">—</span></div>
+      </div>
+    </div>
+
+    <div class="card blog" id="blogCard">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <div><strong>Journal des prêts / retours</strong> <span class="small">(chronologique)</span></div>
+        <div class="small">Total entrées: <span id="entriesCount">0</span></div>
+      </div>
+
+      <div id="blogList" style="margin-top:12px;max-height:380px;overflow:auto"></div>
+
+      <div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">
+        <button id="clearBlog" class="ghost">Effacer le blog</button>
+      </div>
+    </div>
+  </section>
+
+  <script>
+    const prefixes = ['M112','M108'];
+    const perPrefix = 16;
+    const STORAGE_KEY = 'gestion-prets-ordinateurs-v1';
+
+    const fmt = d => new Date(d).toLocaleString();
+    const generateIds = () => {
+      const arr = [];
+      prefixes.forEach(prefix=>{
+        for(let i=1;i<=perPrefix;i++) arr.push(`${prefix}-${String(i).padStart(2,'0')}`);
+      });
+      return arr;
+    };
+
+    let state = { computers: {}, log: [] };
+
+    function ensureComputers(){
+      const ids = generateIds();
+      ids.forEach(id=>{
+        if(!state.computers[id]) state.computers[id] = {borrowed:false,since:null,by:null};
+      });
+    }
+
+    function save(){
+      state.lastSaved = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      document.getElementById('lastSaved').textContent = new Date(state.lastSaved).toLocaleString();
+      updateCounts();
+    }
+
+    function load(){
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if(raw){
+        try{ state = JSON.parse(raw); }
+        catch(e){ console.warn('Impossible de lire le stockage — démarrage propre.'); state = {computers:{},log:[]}; }
+      }
+      ensureComputers();
+    }
+
+    function getBorrower(){
+      const sel = document.getElementById('borrowerSelect').value;
+      if(sel === ''){ alert('Veuillez sélectionner un emprunteur en haut de page.'); return null; }
+      if(sel === 'autre'){
+        const custom = document.getElementById('borrowerCustom').value.trim();
+        if(!custom){ alert('Veuillez entrer un nom dans le champ libre.'); return null; }
+        return custom;
+      }
+      return sel;
+    }
+
+    function renderGrid(filterText=''){
+      const grid = document.getElementById('computersGrid');
+      grid.innerHTML='';
+      const ids = generateIds();
+      ids.forEach(id=>{
+        const c = state.computers[id] || {borrowed:false};
+        const card = document.createElement('div');
+        card.className='card';
+        const tag = c.borrowed ? `<span class="borrowed">Emprunté</span>` : '';
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="id">${id}</div>
+            <div>${tag}</div>
+          </div>
+          <div style="margin-top:8px;display:flex;gap:8px;align-items:center">
+            <label style="flex:1"><input type="checkbox" data-id="${id}" ${c.borrowed? 'checked':''}/> <span class="small">${c.borrowed ? 'Emprunté par '+(c.by||'—')+' depuis '+fmt(c.since): 'Disponible'}</span></label>
+            <button data-id="${id}" class="ghost previewBtn">Détails</button>
+          </div>
+        `;
+
+        const ft = filterText.trim().toLowerCase();
+        if(ft){
+          const hay = `${id} ${(c.by||'')} ${(c.borrowed?'emprunté':'disponible')} ${c.since||''}`.toLowerCase();
+          if(!hay.includes(ft)) return;
+        }
+        grid.appendChild(card);
+      });
+
+      grid.querySelectorAll('input[type=checkbox]').forEach(cb=>{ cb.addEventListener('change', onToggle); });
+      grid.querySelectorAll('.previewBtn').forEach(b=>b.addEventListener('click', onPreview));
+
+      updateCounts();
+    }
+
+    function renderBlog(filterText=''){
+      const list = document.getElementById('blogList');
+      list.innerHTML='';
+      const entries = state.log.slice().reverse();
+      const ft = filterText.trim().toLowerCase();
+      let shown=0;
+      entries.forEach(en=>{
+        const hay = `${en.id} ${en.action} ${en.by||''} ${en.when}`.toLowerCase();
+        if(ft && !hay.includes(ft)) return;
+        const div = document.createElement('div');
+        div.className='entry';
+        div.innerHTML = `<div style="display:flex;justify-content:space-between"><div><strong>${en.id}</strong> — ${en.action}</div><div class="small">${fmt(en.when)}</div></div>
+          <div class="small">${en.by ? 'Nom: '+en.by : ''}</div>`;
+        list.appendChild(div);
+        shown++;
+      });
+      document.getElementById('entriesCount').textContent = shown;
+    }
+
+    function updateCounts(){
+      const total = Object.keys(state.computers).length;
+      const borrowed = Object.values(state.computers).filter(c=>c.borrowed).length;
+      document.getElementById('countTotal').textContent = `Total: ${total}`;
+      document.getElementById('countBorrowed').textContent = `Empruntés: ${borrowed}`;
+    }
+
+    function onToggle(e){
+      const id = e.target.dataset.id;
+      if(e.target.checked){
+        const name = getBorrower();
+        if(!name){ e.target.checked=false; return; }
+        state.computers[id].borrowed = true;
+        state.computers[id].since = Date.now();
+        state.computers[id].by = name;
+        state.log.push({id,action:'Emprunt',when:Date.now(),by: name});
+      } else {
+        const name = state.computers[id].by;
+        state.log.push({id,action:'Retour',when:Date.now(),by: name||null});
+        state.computers[id].borrowed = false;
+        state.computers[id].since = null;
+        state.computers[id].by = null;
+      }
+      save();
+      renderGrid(document.getElementById('filter').value);
+      renderBlog(document.getElementById('filter').value);
+    }
+
+    function onPreview(e){
+      const id = e.currentTarget.dataset.id;
+      const c = state.computers[id];
+      alert(`${id}\n\nÉtat: ${c.borrowed ? 'Emprunté' : 'Disponible'}\n${c.borrowed ? 'Par: '+(c.by||'—')+'\nDepuis: '+fmt(c.since) : ''}`);
+    }
+
+    function selectAll(){
+      const name = getBorrower();
+      if(!name) return;
+      const ids = generateIds();
+      ids.forEach(id=>{
+        if(!state.computers[id].borrowed){
+          state.computers[id].borrowed = true;
+          state.computers[id].since = Date.now();
+          state.computers[id].by = name;
+          state.log.push({id,action:'Emprunt',when:Date.now(),by:name});
+        }
+      });
+      save(); renderGrid(document.getElementById('filter').value); renderBlog(document.getElementById('filter').value);
+    }
+
+    function deselectAll(){
+      const ids = generateIds();
+      ids.forEach(id=>{
+        if(state.computers[id].borrowed){
+          state.log.push({id,action:'Retour',when:Date.now(),by: state.computers[id].by||null});
+          state.computers[id].borrowed = false;
+          state.computers[id].since = null;
+          state.computers[id].by = null;
+        }
+      });
+      save(); renderGrid(document.getElementById('filter').value); renderBlog(document.getElementById('filter').value);
+    }
+
+    function bulkReturn(){
+      if(!confirm('Confirmer le retour de tous les ordinateurs actuellement empruntés ?')) return;
+      const ids = Object.keys(state.computers).filter(id=>state.computers[id].borrowed);
+      ids.forEach(id=>{
+        state.log.push({id,action:'Retour',when:Date.now(),by: state.computers[id].by||null});
+        state.computers[id].borrowed = false;
+        state.computers[id].since = null;
+        state.computers[id].by = null;
+      });
+      save(); renderGrid(document.getElementById('filter').value); renderBlog(document.getElementById('filter').value);
+    }
+
+    function clearBlog(){
+      if(!confirm('Effacer toutes les entrées du journal ? (l\'historique sera perdu)')) return;
+      state.log = [];
+      save(); renderBlog(document.getElementById('filter').value);
+    }
+
+    function exportCsv(){
+      let csv = 'id;action;timestamp;iso;by\n';
+      state.log.forEach(r=>{
+        const iso = new Date(r.when).toISOString();
+        csv += `${r.id};${r.action};${r.when};${iso};${(r.by||'')}\n`;
+      });
+      const blob = new Blob([csv],{type:'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url; a.download = `journal-prets-${new Date().toISOString().slice(0,10)}.csv`;
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    function clearAll(){
+      if(!confirm('Réinitialiser tout (états + journal) ?')) return;
+      state = {computers:{},log:[]}; ensureComputers(); save(); renderGrid(); renderBlog();
+    }
+
+    document.getElementById('filter').addEventListener('input', e=>{ renderGrid(e.target.value); renderBlog(e.target.value); });
+    document.getElementById('selectAll').addEventListener('click', selectAll);
+    document.getElementById('deselectAll').addEventListener('click', deselectAll);
+    document.getElementById('bulkReturn').addEventListener('click', bulkReturn);
+    document.getElementById('clearBlog').addEventListener('click', clearBlog);
+    document.getElementById('exportCsv').addEventListener('click', exportCsv);
+    document.getElementById('clearAll').addEventListener('click', clearAll);
+    document.getElementById('borrowerSelect').addEventListener('change', e=>{
+      document.getElementById('borrowerCustom').style.display = (e.target.value==='autre')?'block':'none';
+    });
+
+    load(); renderGrid(); renderBlog();
+  </script>
+</body>
+</html>
